@@ -4,7 +4,6 @@ export interface MenuItemDefinition {
   readonly sku: string;
   readonly name: string;
   readonly variant: string | null;
-  readonly unitPrice: number;
   readonly kind: MenuItemKind;
 }
 
@@ -28,20 +27,40 @@ export const MAX_ORDER_TOTAL_RUPIAH = 5_000_000;
 export const MAX_BUNDLE_PER_CUSTOMER = 1;
 export const BUNDLE_SKU = "paket-bara";
 export const BUNDLE_CONTENTS = "Mie Bara + Es Teh";
-export const BUNDLE_NORMAL_PRICE = 14_000;
+export const BUNDLE_COMPONENT_NAMES: readonly string[] = Object.freeze(["Mie Bara", "Es Teh"]);
+
+export type MenuPriceMap = Readonly<Record<string, number>>;
+
+export function bundleNormalPrice(prices: MenuPriceMap): number | null {
+  const componentPrices = BUNDLE_COMPONENT_NAMES.map((name) => prices[name]);
+  return componentPrices.every((price): price is number => typeof price === "number")
+    ? componentPrices.reduce((sum, price) => sum + price, 0)
+    : null;
+}
+
+export function parseMenuPriceMap(value: unknown): MenuPriceMap | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, number] => typeof entry[1] === "number" && Number.isInteger(entry[1]) && entry[1] > 0,
+  );
+  const prices = Object.fromEntries(entries);
+  return MENU_ITEMS.every((item) => typeof prices[item.name] === "number") ? prices : null;
+}
 
 export type PaymentMethod = "dana" | "tunai";
 export const PAYMENT_METHODS: readonly PaymentMethod[] = Object.freeze(["dana", "tunai"]);
 
 export const MENU_ITEMS: readonly MenuItemDefinition[] = Object.freeze([
-  Object.freeze({ sku: BUNDLE_SKU, name: "Paket Bara", variant: null, unitPrice: 12_000, kind: "paket" }),
-  Object.freeze({ sku: "mie-bara", name: "Mie Bara", variant: null, unitPrice: 10_000, kind: "reguler" }),
-  Object.freeze({ sku: "es-teh", name: "Es Teh", variant: null, unitPrice: 4_000, kind: "reguler" }),
-  Object.freeze({ sku: "milk-tea", name: "Milk Tea", variant: null, unitPrice: 7_000, kind: "reguler" }),
+  Object.freeze({ sku: BUNDLE_SKU, name: "Paket Bara", variant: null, kind: "paket" }),
+  Object.freeze({ sku: "mie-bara", name: "Mie Bara", variant: null, kind: "reguler" }),
+  Object.freeze({ sku: "es-teh", name: "Es Teh", variant: null, kind: "reguler" }),
+  Object.freeze({ sku: "milk-tea", name: "Milk Tea", variant: null, kind: "reguler" }),
 ]);
 
 const MENU_GROUP_TAGLINES: Readonly<Record<string, string>> = Object.freeze({
-  "Paket Bara": "Mie Bara + Es Teh, lebih hemat. Stok terbatas, satu orang satu paket.",
+  "Paket Bara": "Mie Bara + Es Teh dalam satu paket. Stok terbatas, satu nama satu paket tiap 3 menit.",
   "Mie Bara": "Mie pedas dibakar di atas bara, gurihnya nempel sampai suapan terakhir.",
   "Es Teh": "Teh manis dingin, penawar paling cepat kalau pedasnya mulai naik.",
   "Milk Tea": "Teh susu lembut buat yang butuh jeda di tengah pedas.",
@@ -97,7 +116,7 @@ function computeFnv1aHash(input: string): string {
 }
 
 export const MENU_CATALOG_VERSION = computeFnv1aHash(
-  JSON.stringify(MENU_ITEMS.map((item) => [item.sku, item.name, item.variant, item.unitPrice, item.kind])),
+  JSON.stringify(MENU_ITEMS.map((item) => [item.sku, item.name, item.variant, item.kind])),
 );
 
 export const USERNAME_MAX_CHARACTERS = 30;

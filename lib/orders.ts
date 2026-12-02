@@ -65,7 +65,6 @@ import {
 } from "./supabase";
 
 export const QR_IMAGE_URL = "/qr-dana.png";
-export const BUNDLE_PRICE = 12_000;
 export const MENU_CACHE_KEY = "menu:list";
 export const ORDER_STATUS_CACHE_TTL_SECONDS = 3;
 export const PENDING_ORDER_COOKIE = "__Host-qo_pesanan_aktif";
@@ -232,23 +231,30 @@ export interface MenuCacheStore {
   readonly write: (serializedMenu: string) => Promise<RedisOutcome<true>>;
 }
 
+export interface MenuPriceReader {
+  readonly readPricesByName: () => Promise<ReadonlyMap<string, number>>;
+}
+
 export interface MenuPriceSource {
   readonly loadUnitPrices: () => Promise<ReadonlyMap<string, number>>;
 }
+
+export const MENU_PRICE_CACHE_TTL_SECONDS = 15;
 
 const MENU_CACHE_PAYLOAD_SCHEMA = z.strictObject({
   version: z.string(),
   items: z.array(z.strictObject({ key: z.string(), unit_price: z.number().int().positive() })),
 });
 
-const CONSTANT_UNIT_PRICES: ReadonlyMap<string, number> = new Map(
-  MENU_ITEMS.map((item) => [buildMenuItemKey(item.name, item.variant), item.unitPrice] as const),
-);
+const MENU_ITEM_KEYS: readonly string[] = MENU_ITEMS.map((item) => buildMenuItemKey(item.name, item.variant));
 
-export function serializeMenuCache(): string {
+export function serializeMenuCache(unitPrices: ReadonlyMap<string, number>): string {
   return JSON.stringify({
     version: MENU_CATALOG_VERSION,
-    items: Array.from(CONSTANT_UNIT_PRICES.entries()).map(([key, unitPrice]) => ({ key, unit_price: unitPrice })),
+    items: MENU_ITEM_KEYS.flatMap((key) => {
+      const unitPrice = unitPrices.get(key);
+      return unitPrice === undefined ? [] : [{ key, unit_price: unitPrice }];
+    }),
   });
 }
 
@@ -264,13 +270,19 @@ function parseCachedPrices(serializedMenu: string): ReadonlyMap<string, number> 
     return null;
   }
   const cachedPrices = new Map(parsed.data.items.map((item) => [item.key, item.unit_price] as const));
-  const matchesConstants =
-    cachedPrices.size === CONSTANT_UNIT_PRICES.size &&
-    Array.from(CONSTANT_UNIT_PRICES.entries()).every(([key, unitPrice]) => cachedPrices.get(key) === unitPrice);
-  return matchesConstants ? cachedPrices : null;
+  return MENU_ITEM_KEYS.every((key) => cachedPrices.has(key)) ? cachedPrices : null;
 }
 
-export function createMenuPriceSource(store: MenuCacheStore, logger: Logger): MenuPriceSource {
+export function unitPricesToNameMap(unitPrices: ReadonlyMap<string, number>): Record<string, number> {
+  return Object.fromEntries(
+    MENU_ITEMS.flatMap((item) => {
+      const unitPrice = unitPrices.get(buildMenuItemKey(item.name, item.variant));
+      return unitPrice === undefined ? [] : [[item.name, unitPrice] as const];
+    }),
+  );
+}
+
+export function createMenuPriceSource(store: MenuCacheStore, reader: MenuPriceReader, logger: Logger): MenuPriceSource {
   return {
     loadUnitPrices: async () => {
       const cacheRead = await store.read();
@@ -281,10 +293,18 @@ export function createMenuPriceSource(store: MenuCacheStore, logger: Logger): Me
         }
         logger.warning("menu_cache_stale_or_invalid", { cached_version_expected: MENU_CATALOG_VERSION });
       }
-      if (cacheRead.available) {
-        await store.write(serializeMenuCache());
+      const pricesByName = await reader.readPricesByName();
+      const missingItem = MENU_ITEMS.find((item) => !pricesByName.has(item.name));
+      if (missingItem !== undefined) {
+        throw new DatabaseUnavailableError(`harga menu ${missingItem.name} belum diatur`);
       }
-      return CONSTANT_UNIT_PRICES;
+      const unitPrices = new Map(
+        MENU_ITEMS.map((item) => [buildMenuItemKey(item.name, item.variant), pricesByName.get(item.name) ?? 0] as const),
+      );
+      if (cacheRead.available) {
+        await store.write(serializeMenuCache(unitPrices));
+      }
+      return unitPrices;
     },
   };
 }
@@ -304,7 +324,7 @@ export function createRedisMenuCacheStore(logger: Logger): MenuCacheStore {
       attemptRedisOperation(
         "menu_cache_write",
         async (redis) => {
-          await redis.set(MENU_CACHE_KEY, serializedMenu);
+          await redis.set(MENU_CACHE_KEY, serializedMenu, { ex: MENU_PRICE_CACHE_TTL_SECONDS });
           return true as const;
         },
         logger,
@@ -346,12 +366,11 @@ export function computeOrderSubtotals(
     (subtotals, lineItem) => {
       const key = buildMenuItemKey(lineItem.name, lineItem.variant);
       const unitPrice = unitPrices.get(key);
-      const constantPrice = CONSTANT_UNIT_PRICES.get(key);
       const menuItem = findMenuItem(lineItem.name, lineItem.variant);
-      if (unitPrice === undefined || constantPrice === undefined || unitPrice !== constantPrice || menuItem === undefined) {
-        throw new PriceIntegrityError(`harga tidak konsisten untuk ${key}`);
+      if (unitPrice === undefined || !Number.isInteger(unitPrice) || unitPrice <= 0 || menuItem === undefined) {
+        throw new PriceIntegrityError(`harga tidak tersedia untuk ${key}`);
       }
-      const lineTotal = constantPrice * lineItem.qty;
+      const lineTotal = unitPrice * lineItem.qty;
       return menuItem.kind === "paket"
         ? {
             ...subtotals,
@@ -620,7 +639,7 @@ export async function handleCreateOrder(
         headers: rateLimitHeaders,
       });
     }
-    if (error instanceof QueueSequenceUnavailableError) {
+    if (error instanceof QueueSequenceUnavailableError || error instanceof DatabaseUnavailableError) {
       logger.error("checkout_database_failed", { request_id: requestId, reason: describeError(error) });
       return errorResponse(
         requestId,
@@ -773,6 +792,7 @@ export async function handleGetMyOrderStatus(
 
 export interface BundleStatusDependencies {
   readonly bundleStatusReader: BundleStatusReader;
+  readonly menuPriceSource: MenuPriceSource;
   readonly rateLimiter: RateLimiter;
   readonly logger: Logger;
 }
@@ -794,15 +814,18 @@ export async function handleGetBundleStatus(
   }
   try {
     const usernameValidation = validateUsername(new URL(request.url).searchParams.get("username") ?? "");
-    const status = await dependencies.bundleStatusReader.readBundleStatus(
-      usernameValidation.valid ? usernameValidation.username : null,
-    );
+    const [status, unitPrices] = await Promise.all([
+      dependencies.bundleStatusReader.readBundleStatus(usernameValidation.valid ? usernameValidation.username : null),
+      dependencies.menuPriceSource.loadUnitPrices(),
+    ]);
+    const pricesByName = unitPricesToNameMap(unitPrices);
     return jsonResponse(
       {
         sisa: status.remaining,
         tunggu_detik: status.waitSeconds,
         jeda_detik: BUNDLE_COOLDOWN_SECONDS,
-        harga: BUNDLE_PRICE,
+        harga: pricesByName["Paket Bara"] ?? null,
+        harga_menu: pricesByName,
         stok_menu: status.menuStock,
       },
       { status: 200, requestId, headers: buildRateLimitHeaders(rateLimit.headerDecision) },

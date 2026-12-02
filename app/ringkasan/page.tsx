@@ -2,9 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { fetchMenuStatus, MENU_STATUS_TIMEOUT_MS } from "../../lib/menuStatus";
 import { CheckoutProgress } from "../../components/CheckoutProgress";
 import { NoodleDivider, NoodleLoader } from "../../components/Noodle";
-import { BUNDLE_SKU, describeMenuItem, findMenuItem, formatRupiah, type PaymentMethod } from "../../lib/menu";
+import { BUNDLE_SKU, describeMenuItem, formatRupiah, type PaymentMethod } from "../../lib/menu";
 import {
   orderDraftActions,
   parseApiError,
@@ -84,6 +85,31 @@ export default function SummaryPage() {
     },
     [],
   );
+
+  const draftUsername = draft.username;
+  useEffect(() => {
+    if (draftUsername === "") {
+      return;
+    }
+    const requestController = new AbortController();
+    const timeoutHandle = setTimeout(() => {
+      requestController.abort();
+    }, MENU_STATUS_TIMEOUT_MS);
+    fetchMenuStatus(draftUsername, requestController.signal)
+      .then((snapshot) => {
+        if (snapshot !== null) {
+          orderDraftActions.setMenuPrices(snapshot.menuPrices);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        clearTimeout(timeoutHandle);
+      });
+    return () => {
+      clearTimeout(timeoutHandle);
+      requestController.abort();
+    };
+  }, [draftUsername]);
 
   const submitOrder = async (): Promise<void> => {
     if (isSubmitting || !isDraftUsable) {
@@ -168,14 +194,16 @@ export default function SummaryPage() {
         </h2>
         <ul className="flex flex-col gap-3">
           {lineItems.map((lineItem) => {
-            const unitPrice = findMenuItem(lineItem.name, lineItem.variant)?.unitPrice ?? 0;
+            const unitPrice = draft.menuPrices?.[lineItem.name] ?? null;
             return (
               <li key={`${lineItem.name}-${lineItem.variant ?? "tunggal"}`} className="flex items-baseline justify-between gap-4">
                 <span className="min-w-0 text-base text-arang">
                   {describeMenuItem(lineItem)}
                   <span className="angka-tabular text-teks-sekunder"> x{lineItem.qty}</span>
                 </span>
-                <span className="angka-tabular shrink-0 text-base text-arang">{formatRupiah(unitPrice * lineItem.qty)}</span>
+                <span className="angka-tabular shrink-0 text-base text-arang">
+                  {unitPrice === null ? "…" : formatRupiah(unitPrice * lineItem.qty)}
+                </span>
               </li>
             );
           })}
@@ -183,7 +211,9 @@ export default function SummaryPage() {
         <NoodleDivider tone="arang" />
         <div className="flex items-baseline justify-between gap-4">
           <span className="text-base font-semibold text-arang">Total sebelum potongan</span>
-          <span className="angka-tabular font-display text-xl font-bold text-arang">{formatRupiah(subtotal)}</span>
+          <span className="angka-tabular font-display text-xl font-bold text-arang">
+            {subtotal === null ? "Memuat harga…" : formatRupiah(subtotal)}
+          </span>
         </div>
         <p className="text-sm text-teks-sekunder">
           Setelah kamu pesan, bara mengundi potongan acak. Total bayar bisa turun dari angka di atas, tidak pernah naik.
@@ -237,7 +267,7 @@ export default function SummaryPage() {
           onClick={() => {
             void submitOrder();
           }}
-          disabled={isSubmitting}
+          disabled={isSubmitting || subtotal === null}
           aria-describedby={submission.kind === "failed" ? SUMMARY_ERROR_ID : undefined}
           className="tekan-fisik tombol-bara-menyala flex h-12 w-full cursor-pointer items-center justify-center gap-3 rounded-tombol bg-bara px-6 text-base font-semibold text-asap hover:bg-bara-gelap disabled:cursor-not-allowed disabled:bg-nonaktif disabled:text-arang"
         >

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import type { NewOrderRecord, OrderStatus, PersistedOrder, QueueDatabase } from "../lib/queue";
+import type { MenuPriceReader } from "../lib/orders";
 import type { OrderStatusReader } from "../lib/supabase";
 import {
   BundleUnavailableError,
@@ -119,6 +120,17 @@ export function createPgliteOrderStatusReader(database: PGlite, onRead: () => vo
       );
       const row = result.rows[0];
       return row === undefined ? null : { status: row.status, queueCode: row.queue_code, ordersAhead: row.di_depan };
+    },
+  };
+}
+
+export function createPgliteMenuPriceReader(database: PGlite): MenuPriceReader {
+  return {
+    readPricesByName: async () => {
+      const result = await database.query<{ nama_menu: string; harga: number }>(
+        "select nama_menu, harga from public.quickorder_menu_harga",
+      );
+      return new Map(result.rows.map((row) => [row.nama_menu, row.harga] as const));
     },
   };
 }

@@ -13,6 +13,7 @@ import {
   MENU_GROUPS,
   MENU_ITEMS,
 } from "../../lib/menu";
+import { fetchMenuStatus, MENU_STATUS_TIMEOUT_MS } from "../../lib/menuStatus";
 import { computeTotalQty, orderDraftActions, selectSubtotal, useOrderDraft } from "../../lib/orderDraft";
 
 export default function MenuPage() {
@@ -30,51 +31,39 @@ export default function MenuPage() {
   const [clockEpochMs, setClockEpochMs] = useState(() => Date.now());
   const [menuStock, setMenuStock] = useState<Readonly<Record<string, number>> | null>(null);
 
+  const [menuStatusState, setMenuStatusState] = useState<"memuat" | "siap" | "gagal">("memuat");
+  const [menuStatusAttempt, setMenuStatusAttempt] = useState(0);
+
   useEffect(() => {
     const requestController = new AbortController();
     const timeoutHandle = setTimeout(() => {
       requestController.abort();
-    }, 8_000);
-    const loadBundleStatus = async (): Promise<void> => {
+    }, MENU_STATUS_TIMEOUT_MS);
+    const loadMenuStatus = async (): Promise<void> => {
       try {
-        const response = await fetch(`/api/menu/paket?username=${encodeURIComponent(draft.username)}`, {
-          cache: "no-store",
-          signal: requestController.signal,
-        });
-        if (!response.ok) {
+        const snapshot = await fetchMenuStatus(draft.username, requestController.signal);
+        if (snapshot === null) {
+          setMenuStatusState((current) => (current === "siap" ? "siap" : "gagal"));
           return;
         }
-        const payload: unknown = await response.json();
-        if (typeof payload !== "object" || payload === null) {
-          return;
-        }
-        const record = payload as { readonly sisa?: unknown; readonly tunggu_detik?: unknown; readonly stok_menu?: unknown };
-        if (typeof record.sisa === "number" && typeof record.tunggu_detik === "number" && record.tunggu_detik >= 0) {
-          setBundleAvailability({ remaining: record.sisa, waitSeconds: record.tunggu_detik });
-          setBundleWaitUntilEpochMs(Date.now() + record.tunggu_detik * 1000);
-          setClockEpochMs(Date.now());
-        }
-        if (typeof record.stok_menu === "object" && record.stok_menu !== null && !Array.isArray(record.stok_menu)) {
-          setMenuStock(
-            Object.fromEntries(
-              Object.entries(record.stok_menu).filter(
-                (entry): entry is [string, number] => typeof entry[1] === "number" && Number.isInteger(entry[1]) && entry[1] >= 0,
-              ),
-            ),
-          );
-        }
+        orderDraftActions.setMenuPrices(snapshot.menuPrices);
+        setBundleAvailability({ remaining: snapshot.bundleRemaining, waitSeconds: snapshot.bundleWaitSeconds });
+        setBundleWaitUntilEpochMs(Date.now() + snapshot.bundleWaitSeconds * 1000);
+        setClockEpochMs(Date.now());
+        setMenuStock(snapshot.menuStock);
+        setMenuStatusState("siap");
       } catch {
-        return;
+        setMenuStatusState((current) => (current === "siap" ? "siap" : "gagal"));
       } finally {
         clearTimeout(timeoutHandle);
       }
     };
-    void loadBundleStatus();
+    void loadMenuStatus();
     return () => {
       clearTimeout(timeoutHandle);
       requestController.abort();
     };
-  }, [draft.username]);
+  }, [draft.username, menuStatusAttempt]);
 
   const bundleWaitSeconds = Math.max(0, Math.ceil((bundleWaitUntilEpochMs - clockEpochMs) / 1000));
   const liveBundleAvailability: BundleAvailability = { ...bundleAvailability, waitSeconds: bundleWaitSeconds };
@@ -160,11 +149,27 @@ export default function MenuPage() {
                 orderLimitReached={orderLimitReached}
                 bundleAvailability={liveBundleAvailability}
                 stockAllowance={stockAllowance}
+                menuPrices={draft.menuPrices}
                 onQuantityChange={orderDraftActions.setQuantity}
               />
             </div>
           ))}
         </div>
+        {menuStatusState === "gagal" && draft.menuPrices === null ? (
+          <div role="alert" className="mt-4 flex flex-wrap items-center gap-3 rounded-kartu border border-bara/40 bg-permukaan px-4 py-3">
+            <p className="text-sm font-medium text-arang">Harga menu belum bisa dimuat. Cek koneksi lalu coba lagi.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuStatusState("memuat");
+                setMenuStatusAttempt((attempt) => attempt + 1);
+              }}
+              className="tekan-fisik h-11 cursor-pointer rounded-tombol border border-arang/20 px-4 text-sm font-semibold text-arang hover:border-bara"
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : null}
         {orderLimitReached ? (
           <p role="status" className="mt-4 text-sm font-medium text-teks-sekunder">
             Sudah {MAX_TOTAL_QTY_PER_ORDER} porsi, batas maksimal satu pesanan.
@@ -177,12 +182,12 @@ export default function MenuPage() {
           <div className="flex flex-col">
             <span className="text-sm text-teks-sekunder">{totalQty === 0 ? "Belum ada yang dipilih" : `${totalQty} porsi`}</span>
             <span className="angka-tabular text-lg font-semibold text-arang" aria-live="polite">
-              {formatRupiah(subtotal)}
+              {subtotal === null ? "Memuat harga…" : formatRupiah(subtotal)}
             </span>
           </div>
           <button
             type="button"
-            disabled={totalQty === 0}
+            disabled={totalQty === 0 || subtotal === null}
             onClick={() => {
               router.push("/ringkasan");
             }}

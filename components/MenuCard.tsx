@@ -3,12 +3,13 @@
 import {
   BUNDLE_CONTENTS,
   BUNDLE_SKU,
-  BUNDLE_NORMAL_PRICE,
+  bundleNormalPrice,
   formatRupiah,
   MAX_BUNDLE_PER_CUSTOMER,
   MAX_QTY_PER_ITEM,
   type MenuGroupDefinition,
   type MenuItemDefinition,
+  type MenuPriceMap,
 } from "../lib/menu";
 
 export interface BundleAvailability {
@@ -22,6 +23,7 @@ interface MenuCardProps {
   readonly orderLimitReached: boolean;
   readonly bundleAvailability: BundleAvailability;
   readonly stockAllowance: Readonly<Record<string, number | null>>;
+  readonly menuPrices: MenuPriceMap | null;
   readonly onQuantityChange: (sku: string, nextQuantity: number) => void;
 }
 
@@ -61,20 +63,26 @@ interface MenuRowProps {
   readonly displayName: string;
   readonly quantity: number;
   readonly stockNote: string | null;
+  readonly unitPrice: number | null;
+  readonly normalPrice: number | null;
   readonly addDisabled: boolean;
   readonly onQuantityChange: (sku: string, nextQuantity: number) => void;
 }
 
-function MenuRow({ item, displayName, quantity, stockNote, addDisabled, onQuantityChange }: MenuRowProps) {
-  const isBundle = item.kind === "paket";
+function MenuRow({ item, displayName, quantity, stockNote, unitPrice, normalPrice, addDisabled, onQuantityChange }: MenuRowProps) {
+  const showNormalPrice = unitPrice !== null && normalPrice !== null && normalPrice > unitPrice;
   return (
     <div className="flex items-center justify-between gap-3">
       <div className="min-w-0">
         {item.variant === null ? null : <p className="text-sm font-medium text-teks-sekunder">{item.variant}</p>}
         <p className="flex items-baseline gap-2">
-          <span className="angka-tabular text-lg font-semibold text-arang">{formatRupiah(item.unitPrice)}</span>
-          {isBundle ? (
-            <span className="angka-tabular text-sm text-teks-sekunder line-through">{formatRupiah(BUNDLE_NORMAL_PRICE)}</span>
+          {unitPrice === null ? (
+            <span className="text-sm font-medium text-teks-sekunder">Memuat harga…</span>
+          ) : (
+            <span className="angka-tabular text-lg font-semibold text-arang">{formatRupiah(unitPrice)}</span>
+          )}
+          {showNormalPrice ? (
+            <span className="angka-tabular text-sm text-teks-sekunder line-through">{formatRupiah(normalPrice)}</span>
           ) : null}
         </p>
         {stockNote === null ? null : (
@@ -150,6 +158,7 @@ export function MenuCard({
   orderLimitReached,
   bundleAvailability,
   stockAllowance,
+  menuPrices,
   onQuantityChange,
 }: MenuCardProps) {
   const groupQuantity = group.items.reduce((sum, item) => sum + (quantitiesBySku[item.sku] ?? 0), 0);
@@ -210,7 +219,9 @@ export function MenuCard({
               displayName={item.variant === null ? item.name : `${item.name} ${item.variant}`}
               quantity={quantity}
               stockNote={item.kind === "paket" ? null : describeStockNote(allowance, quantity)}
-              addDisabled={quantity >= itemLimit || orderLimitReached || bundleBlocked || stockBlocked}
+              unitPrice={menuPrices === null ? null : (menuPrices[item.name] ?? null)}
+              normalPrice={item.kind === "paket" && menuPrices !== null ? bundleNormalPrice(menuPrices) : null}
+              addDisabled={quantity >= itemLimit || orderLimitReached || bundleBlocked || stockBlocked || menuPrices === null}
               onQuantityChange={onQuantityChange}
             />
           );

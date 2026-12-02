@@ -16,9 +16,11 @@ import {
   createRedisMenuCacheStore,
   createRedisOrderStatusCacheStore,
   handleCreateOrder,
+  handleGetBundleStatus,
   handleGetMyOrderStatus,
   handleGetOrderStatus,
   MENU_CACHE_KEY,
+  MENU_PRICE_CACHE_TTL_SECONDS,
   PENDING_ORDER_COOKIE,
   serializeMenuCache,
   type CheckoutDependencies,
@@ -41,7 +43,7 @@ import {
 } from "../lib/rateLimit";
 import type { RedisOutcome } from "../lib/redis";
 import type { OrderStatusReader } from "../lib/supabase";
-import { countOrders, createMigratedDatabase, createPgliteOrderStatusReader, createPgliteQueueDatabase } from "./testDatabase";
+import { countOrders, createMigratedDatabase, createPgliteMenuPriceReader, createPgliteOrderStatusReader, createPgliteQueueDatabase } from "./testDatabase";
 
 interface FakeRedisEntry {
   readonly value: string;
@@ -360,7 +362,7 @@ describe("POST /api/orders", () => {
     allowedOriginPolicy: parseAllowedOriginPolicy(ALLOWED_ORIGIN),
     rateLimiter,
     idempotencyStore,
-    menuPriceSource: createMenuPriceSource(menuCacheStore, logger),
+    menuPriceSource: createMenuPriceSource(menuCacheStore, createPgliteMenuPriceReader(database), logger),
     queueDatabase,
     statusReader: createPgliteOrderStatusReader(database),
     randomIntBelow: () => rollValue,
@@ -584,8 +586,8 @@ describe("POST /api/orders", () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      total_before_discount: 12_000,
-      total_final: 12_000,
+      total_before_discount: 28_000,
+      total_final: 28_000,
       discount_percent: 0,
       payment_method: "tunai",
       bundle_qty: 1,
@@ -608,7 +610,7 @@ describe("POST /api/orders", () => {
         payment_method: "dana",
       },
     });
-    expect(await response.json()).toMatchObject({ total_before_discount: 19_000, total_final: 14_100, discount_percent: 70 });
+    expect(await response.json()).toMatchObject({ total_before_discount: 35_000, total_final: 30_100, discount_percent: 70 });
   });
 
   it("paket lebih dari 1 per pesanan ditolak 400", async () => {
@@ -853,17 +855,18 @@ describe("POST /api/orders", () => {
     expect(payload.error.message).not.toContain("koneksi terputus");
   });
 
-  it("T37: cache menu kosong tetap memakai harga konstanta server dan cache diisi ulang", async () => {
+  it("T37: cache menu kosong membaca harga dari database lalu cache diisi ulang", async () => {
     expect(menuCacheStore.stored).toBeNull();
     const response = await checkout();
     expect(response.status).toBe(200);
     expect(menuCacheStore.writes).toBe(1);
-    const cached = JSON.parse(menuCacheStore.stored ?? "{}") as { version: string };
+    const cached = JSON.parse(menuCacheStore.stored ?? "{}") as { version: string; items: { key: string; unit_price: number }[] };
     expect(cached.version).toBe(MENU_CATALOG_VERSION);
+    expect(cached.items).toContainEqual({ key: "Paket Bara|", unit_price: 28_000 });
     expect(MENU_CACHE_KEY).toBe("menu:list");
   });
 
-  it("cache menu dengan harga stale diabaikan dan ditimpa harga konstanta", async () => {
+  it("cache menu yang tidak lengkap diabaikan dan diganti harga dari database", async () => {
     menuCacheStore.stored = JSON.stringify({
       version: MENU_CATALOG_VERSION,
       items: [{ key: "Mie Bara|", unit_price: 1 }],
@@ -871,7 +874,53 @@ describe("POST /api/orders", () => {
     const response = await checkout();
     const payload = (await response.json()) as { total_before_discount: number };
     expect(payload.total_before_discount).toBe(24_000);
-    expect(menuCacheStore.stored).toBe(serializeMenuCache());
+    const cached = JSON.parse(menuCacheStore.stored ?? "{}") as { items: { key: string; unit_price: number }[] };
+    expect(cached.items).toContainEqual({ key: "Mie Bara|", unit_price: 10_000 });
+  });
+
+  it("harga yang diubah kasir dipakai checkout setelah cache habis, dan tercatat di log", async () => {
+    await database.query("select * from public.set_menu_price('Mie Bara', 15000, null)");
+    const response = await checkout();
+    expect(((await response.json()) as { total_before_discount: number }).total_before_discount).toBe(34_000);
+    await expect(database.query("select * from public.set_menu_price('Mie Bara', 15050, null)")).rejects.toThrow(/harga_tidak_valid/);
+    await expect(database.query("select * from public.set_menu_price('Mie Bara', 100, null)")).rejects.toThrow(/harga_tidak_valid/);
+    await expect(database.query("select * from public.set_menu_price('Nasi', 5000, null)")).rejects.toThrow(/menu_tidak_ditemukan/);
+    await database.query("select * from public.set_menu_price('Mie Bara', 15000, null)");
+    const log = await database.query<{ detail: { nama: string; harga_lama: number; harga_baru: number } }>(
+      "select detail from public.kasir_log where aksi = 'harga_menu_diubah'",
+    );
+    expect(log.rows.map((row) => row.detail)).toEqual([{ nama: "Mie Bara", harga_lama: 10_000, harga_baru: 15_000 }]);
+  });
+
+  it("cache harga dipakai selama masih berlaku walau database berubah", async () => {
+    await checkout();
+    await database.query("select * from public.set_menu_price('Mie Bara', 20000, null)");
+    const response = await checkout();
+    expect(((await response.json()) as { total_before_discount: number }).total_before_discount).toBe(24_000);
+  });
+
+  it("GET /api/menu/paket mengirim harga menu terbaru dari database untuk halaman pelanggan", async () => {
+    await database.query("select * from public.set_menu_price('Es Teh', 5000, null)");
+    const response = await handleGetBundleStatus(new Request(`${ALLOWED_ORIGIN}/api/menu/paket?username=Sari`), "req-paket-0001", {
+      bundleStatusReader: {
+        readBundleStatus: async () => ({ remaining: 10, waitSeconds: 0, menuStock: { "Mie Bara": 50 } }),
+      },
+      menuPriceSource: createMenuPriceSource(createInMemoryMenuCacheStore(), createPgliteMenuPriceReader(database), logger),
+      rateLimiter,
+      logger,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      harga: 28_000,
+      harga_menu: { "Paket Bara": 28_000, "Mie Bara": 10_000, "Es Teh": 5_000, "Milk Tea": 7_000 },
+      sisa: 10,
+    });
+  });
+
+  it("checkout 503 kalau harga menu belum diatur di database", async () => {
+    await database.query("delete from public.quickorder_menu_harga where nama_menu = 'Milk Tea'");
+    const response = await checkout();
+    expect(response.status).toBe(503);
   });
 
   it("T39: Redis down total, checkout tetap berhasil dan insiden tercatat", async () => {
@@ -1120,9 +1169,11 @@ describe("adapter Redis (Upstash) untuk cache, lock, dan rate limit", () => {
   it("menu cache, status cache, dan state reset antrian membaca dan menulis key yang benar", async () => {
     const menuStore = createRedisMenuCacheStore(logger);
     expect(await menuStore.read()).toEqual({ available: true, value: null });
-    await menuStore.write(serializeMenuCache());
-    expect(fakeRedisState.entries.get(MENU_CACHE_KEY)?.expiresAtEpochMs).toBeNull();
-    expect(await menuStore.read()).toEqual({ available: true, value: serializeMenuCache() });
+    const serializedMenu = serializeMenuCache(new Map([["Mie Bara|", 10_000]]));
+    await menuStore.write(serializedMenu);
+    const storedMenu = fakeRedisState.entries.get(MENU_CACHE_KEY);
+    expect((storedMenu?.expiresAtEpochMs ?? 0) - Date.now()).toBeGreaterThan((MENU_PRICE_CACHE_TTL_SECONDS - 1) * 1000);
+    expect(await menuStore.read()).toEqual({ available: true, value: serializedMenu });
 
     const statusStore = createRedisOrderStatusCacheStore(logger);
     const orderId = randomUuidV4();

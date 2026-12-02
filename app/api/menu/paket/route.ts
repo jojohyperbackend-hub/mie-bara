@@ -1,8 +1,8 @@
 import { errorResponse, resolveRequestId } from "../../../../lib/http";
 import { createLogger, describeError } from "../../../../lib/logger";
-import { handleGetBundleStatus } from "../../../../lib/orders";
+import { createMenuPriceSource, createRedisMenuCacheStore, handleGetBundleStatus } from "../../../../lib/orders";
 import { createRedisRateLimiter } from "../../../../lib/rateLimit";
-import { createSupabaseBundleStatusReader } from "../../../../lib/supabase";
+import { createSupabaseBundleStatusReader, createSupabaseMenuPriceReader } from "../../../../lib/supabase";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +13,7 @@ export async function GET(request: Request): Promise<Response> {
   try {
     return await handleGetBundleStatus(request, requestId, {
       bundleStatusReader: createSupabaseBundleStatusReader(),
+      menuPriceSource: createMenuPriceSource(createRedisMenuCacheStore(logger), createSupabaseMenuPriceReader(), logger),
       rateLimiter: createRedisRateLimiter(logger),
       logger,
     });

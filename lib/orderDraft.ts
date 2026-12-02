@@ -8,6 +8,7 @@ import {
   MENU_ITEMS,
   type OrderLineItem,
   type PaymentMethod,
+  type MenuPriceMap,
 } from "./menu";
 
 export interface CheckoutReceipt {
@@ -30,6 +31,7 @@ export interface OrderDraftState {
   readonly idempotencyKey: string | null;
   readonly paymentMethod: PaymentMethod;
   readonly lastCheckout: CheckoutReceipt | null;
+  readonly menuPrices: MenuPriceMap | null;
 }
 
 const INITIAL_ORDER_DRAFT_STATE: OrderDraftState = Object.freeze({
@@ -38,6 +40,7 @@ const INITIAL_ORDER_DRAFT_STATE: OrderDraftState = Object.freeze({
   idempotencyKey: null,
   paymentMethod: "dana",
   lastCheckout: null,
+  menuPrices: null,
 });
 
 let currentState: OrderDraftState = INITIAL_ORDER_DRAFT_STATE;
@@ -94,6 +97,9 @@ export const orderDraftActions = Object.freeze({
     const quantitiesBySku = nextQuantity === 0 ? remainingQuantities : { ...remainingQuantities, [sku]: nextQuantity };
     publishState({ ...currentState, quantitiesBySku, idempotencyKey: null });
   },
+  setMenuPrices(menuPrices: MenuPriceMap): void {
+    publishState({ ...currentState, menuPrices });
+  },
   setPaymentMethod(paymentMethod: PaymentMethod): void {
     publishState({ ...currentState, paymentMethod, idempotencyKey: null });
   },
@@ -106,10 +112,10 @@ export const orderDraftActions = Object.freeze({
     return idempotencyKey;
   },
   completeCheckout(receipt: CheckoutReceipt): void {
-    publishState({ ...INITIAL_ORDER_DRAFT_STATE, lastCheckout: receipt });
+    publishState({ ...INITIAL_ORDER_DRAFT_STATE, lastCheckout: receipt, menuPrices: currentState.menuPrices });
   },
   startNewOrder(): void {
-    publishState(INITIAL_ORDER_DRAFT_STATE);
+    publishState({ ...INITIAL_ORDER_DRAFT_STATE, menuPrices: currentState.menuPrices });
   },
 });
 
@@ -186,6 +192,10 @@ export function selectLineItems(state: OrderDraftState): readonly OrderLineItem[
   });
 }
 
-export function selectSubtotal(state: OrderDraftState): number {
-  return MENU_ITEMS.reduce((sum, menuItem) => sum + menuItem.unitPrice * (state.quantitiesBySku[menuItem.sku] ?? 0), 0);
+export function selectSubtotal(state: OrderDraftState): number | null {
+  const { menuPrices } = state;
+  if (menuPrices === null) {
+    return null;
+  }
+  return MENU_ITEMS.reduce((sum, menuItem) => sum + (menuPrices[menuItem.name] ?? 0) * (state.quantitiesBySku[menuItem.sku] ?? 0), 0);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUNDLE_SKU, computeStockAllowance, MENU_ITEMS } from "../lib/menu";
+import { BUNDLE_SKU, bundleNormalPrice, computeStockAllowance, MENU_ITEMS, parseMenuPriceMap } from "../lib/menu";
 import {
   BUNDLE_COOLDOWN_SECONDS,
   describeStockShortage,
@@ -66,5 +66,23 @@ describe("jeda paket 3 menit", () => {
     expect(formatWaitDuration(180)).toBe("3 menit");
     expect(formatWaitDuration(95)).toBe("1 menit 35 detik");
     expect(formatWaitDuration(12)).toBe("12 detik");
+  });
+});
+
+describe("harga menu dari server", () => {
+  it("peta harga harus lengkap untuk semua menu", () => {
+    expect(parseMenuPriceMap({ "Paket Bara": 28_000, "Mie Bara": 10_000, "Es Teh": 4_000, "Milk Tea": 7_000 })).toEqual({
+      "Paket Bara": 28_000,
+      "Mie Bara": 10_000,
+      "Es Teh": 4_000,
+      "Milk Tea": 7_000,
+    });
+    expect(parseMenuPriceMap({ "Mie Bara": 10_000 })).toBeNull();
+    expect(parseMenuPriceMap(null)).toBeNull();
+  });
+
+  it("harga normal paket dihitung dari harga Mie Bara dan Es Teh", () => {
+    expect(bundleNormalPrice({ "Mie Bara": 20_000, "Es Teh": 10_000 })).toBe(30_000);
+    expect(bundleNormalPrice({ "Mie Bara": 20_000 })).toBeNull();
   });
 });

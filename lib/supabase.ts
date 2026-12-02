@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { readRequiredEnv } from "./env";
+import type { MenuPriceReader } from "./orders";
 import {
   BundleUnavailableError,
   detectBundleRejection,
@@ -174,6 +175,27 @@ const BUNDLE_STATUS_ROW_SCHEMA = z.object({
 const MENU_AVAILABILITY_ROWS_SCHEMA = z.array(
   z.object({ nama_menu: z.string().min(1).max(40), sisa: z.coerce.number().int().nonnegative() }),
 );
+
+const MENU_PRICE_ROWS_SCHEMA = z.array(
+  z.object({ nama_menu: z.string().min(1).max(40), harga: z.coerce.number().int().positive() }),
+);
+
+export function createSupabaseMenuPriceReader(client?: SupabaseClient): MenuPriceReader {
+  return {
+    readPricesByName: async () => {
+      const activeClient = client ?? getServiceRoleClient();
+      const { data, error } = await activeClient.from("quickorder_menu_harga").select("nama_menu, harga");
+      if (error !== null) {
+        throw new DatabaseUnavailableError(`gagal membaca harga menu: ${error.message}`, { cause: error });
+      }
+      const parsedRows = MENU_PRICE_ROWS_SCHEMA.safeParse(data ?? []);
+      if (!parsedRows.success) {
+        throw new DatabaseUnavailableError("baris harga menu tidak valid");
+      }
+      return new Map(parsedRows.data.map((row) => [row.nama_menu, row.harga] as const));
+    },
+  };
+}
 
 export function createSupabaseBundleStatusReader(client?: SupabaseClient): BundleStatusReader {
   return {

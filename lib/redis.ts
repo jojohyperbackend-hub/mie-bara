@@ -2,7 +2,14 @@ import { Redis } from "@upstash/redis";
 import { readRequiredEnv } from "./env";
 import { describeError, type Logger } from "./logger";
 
-export const REDIS_OPERATION_TIMEOUT_MS = 1000;
+export const REDIS_PRODUCTION_TIMEOUT_MS = 1000;
+export const REDIS_DEVELOPMENT_TIMEOUT_MS = 5000;
+
+export function resolveRedisTimeoutMs(nodeEnv: string | undefined): number {
+  return nodeEnv === "development" ? REDIS_DEVELOPMENT_TIMEOUT_MS : REDIS_PRODUCTION_TIMEOUT_MS;
+}
+
+export const REDIS_OPERATION_TIMEOUT_MS = resolveRedisTimeoutMs(process.env.NODE_ENV);
 export const REDIS_RETRY_BACKOFF_MS = 200;
 export const REDIS_CIRCUIT_OPEN_DURATION_MS = 5000;
 
