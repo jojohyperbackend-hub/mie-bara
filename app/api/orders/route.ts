@@ -6,7 +6,7 @@ import { createLogger, describeError } from "../../../lib/logger";
 import { createMenuPriceSource, createRedisMenuCacheStore, handleCreateOrder } from "../../../lib/orders";
 import { createRedisRateLimiter } from "../../../lib/rateLimit";
 import { waitMilliseconds } from "../../../lib/redis";
-import { createSupabaseOrderStatusReader, createSupabaseQueueDatabase, createSupabaseMenuPriceReader } from "../../../lib/supabase";
+import { createSupabaseOrderStatusReader, createSupabaseQueueDatabase, createSupabaseMenuPriceReader, createSupabaseStoreStatusReader } from "../../../lib/supabase";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,6 +22,7 @@ export async function POST(request: Request): Promise<Response> {
       menuPriceSource: createMenuPriceSource(createRedisMenuCacheStore(logger), createSupabaseMenuPriceReader(), logger),
       queueDatabase: createSupabaseQueueDatabase(),
       statusReader: createSupabaseOrderStatusReader(),
+      storeStatusReader: createSupabaseStoreStatusReader(),
       randomIntBelow: cryptoRandomIntBelow,
       logger,
       sleep: waitMilliseconds,

@@ -13,6 +13,7 @@ import {
   MENU_GROUPS,
   MENU_ITEMS,
 } from "../../lib/menu";
+import { StoreClosedNotice } from "../../components/StoreClosedNotice";
 import { fetchMenuStatus, MENU_STATUS_TIMEOUT_MS } from "../../lib/menuStatus";
 import { computeTotalQty, orderDraftActions, selectSubtotal, useOrderDraft } from "../../lib/orderDraft";
 
@@ -33,6 +34,10 @@ export default function MenuPage() {
 
   const [menuStatusState, setMenuStatusState] = useState<"memuat" | "siap" | "gagal">("memuat");
   const [menuStatusAttempt, setMenuStatusAttempt] = useState(0);
+  const [storeStatus, setStoreStatus] = useState<{ readonly open: boolean; readonly closedMessage: string }>({
+    open: true,
+    closedMessage: "",
+  });
 
   useEffect(() => {
     const requestController = new AbortController();
@@ -47,6 +52,7 @@ export default function MenuPage() {
           return;
         }
         orderDraftActions.setMenuPrices(snapshot.menuPrices);
+        setStoreStatus({ open: snapshot.storeOpen, closedMessage: snapshot.storeClosedMessage });
         setBundleAvailability({ remaining: snapshot.bundleRemaining, waitSeconds: snapshot.bundleWaitSeconds });
         setBundleWaitUntilEpochMs(Date.now() + snapshot.bundleWaitSeconds * 1000);
         setClockEpochMs(Date.now());
@@ -137,6 +143,12 @@ export default function MenuPage() {
         </div>
       </div>
 
+      {storeStatus.open ? null : (
+        <div className="mt-6">
+          <StoreClosedNotice message={storeStatus.closedMessage} />
+        </div>
+      )}
+
       <NoodleDivider tone="mihun" />
 
       <section aria-label="Daftar menu" className="mx-auto w-full max-w-alur lg:max-w-kasir">
@@ -146,7 +158,7 @@ export default function MenuPage() {
               <MenuCard
                 group={group}
                 quantitiesBySku={draft.quantitiesBySku}
-                orderLimitReached={orderLimitReached}
+                orderLimitReached={orderLimitReached || !storeStatus.open}
                 bundleAvailability={liveBundleAvailability}
                 stockAllowance={stockAllowance}
                 menuPrices={draft.menuPrices}
@@ -187,7 +199,7 @@ export default function MenuPage() {
           </div>
           <button
             type="button"
-            disabled={totalQty === 0 || subtotal === null}
+            disabled={totalQty === 0 || subtotal === null || !storeStatus.open}
             onClick={() => {
               router.push("/ringkasan");
             }}

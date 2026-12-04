@@ -39,6 +39,22 @@ export interface QueueDatabase {
   readonly restartQueueSequence: () => Promise<void>;
 }
 
+export const DEFAULT_STORE_CLOSED_MESSAGE = "Maaf, event belum dimulai";
+
+export class StoreClosedError extends Error {
+  readonly closedMessage: string;
+
+  constructor(closedMessage: string) {
+    super("toko_tutup");
+    this.name = "StoreClosedError";
+    this.closedMessage = closedMessage.trim() === "" ? DEFAULT_STORE_CLOSED_MESSAGE : closedMessage.trim();
+  }
+}
+
+export function detectStoreClosed(databaseMessage: string, databaseDetail: string): StoreClosedError | null {
+  return databaseMessage.includes("toko_tutup") ? new StoreClosedError(databaseDetail) : null;
+}
+
 export const BUNDLE_COOLDOWN_SECONDS = 180;
 
 export type BundleRejectionReason = "paket_habis" | "paket_sudah_dibeli";

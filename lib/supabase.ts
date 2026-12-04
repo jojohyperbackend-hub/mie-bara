@@ -7,6 +7,7 @@ import {
   detectBundleRejection,
   parseBundleWaitSeconds,
   detectStockRejection,
+  detectStoreClosed,
   StockUnavailableError,
   ORDER_STATUSES,
   QueueSequenceUnavailableError,
@@ -89,6 +90,10 @@ export function createSupabaseQueueDatabase(client: SupabaseClient = getServiceR
         const stockRejection = detectStockRejection(error.message, error.details ?? "");
         if (stockRejection !== null) {
           throw new StockUnavailableError(stockRejection);
+        }
+        const storeClosed = detectStoreClosed(error.message, error.details ?? "");
+        if (storeClosed !== null) {
+          throw storeClosed;
         }
         throw new QueueSequenceUnavailableError(`create_order gagal: ${error.message}`, { cause: error });
       }
@@ -193,6 +198,34 @@ export function createSupabaseMenuPriceReader(client?: SupabaseClient): MenuPric
         throw new DatabaseUnavailableError("baris harga menu tidak valid");
       }
       return new Map(parsedRows.data.map((row) => [row.nama_menu, row.harga] as const));
+    },
+  };
+}
+
+export interface StoreStatus {
+  readonly open: boolean;
+  readonly closedMessage: string;
+}
+
+export interface StoreStatusReader {
+  readonly readStoreStatus: () => Promise<StoreStatus>;
+}
+
+const STORE_STATUS_ROW_SCHEMA = z.object({ buka: z.boolean(), pesan_tutup: z.string().min(1).max(120) });
+
+export function createSupabaseStoreStatusReader(client?: SupabaseClient): StoreStatusReader {
+  return {
+    readStoreStatus: async () => {
+      const activeClient = client ?? getServiceRoleClient();
+      const { data, error } = await activeClient.rpc("get_store_status").single();
+      if (error !== null) {
+        throw new DatabaseUnavailableError(`gagal membaca status toko: ${error.message}`, { cause: error });
+      }
+      const parsedRow = STORE_STATUS_ROW_SCHEMA.safeParse(data);
+      if (!parsedRow.success) {
+        throw new DatabaseUnavailableError("status toko tidak valid");
+      }
+      return { open: parsedRow.data.buka, closedMessage: parsedRow.data.pesan_tutup };
     },
   };
 }

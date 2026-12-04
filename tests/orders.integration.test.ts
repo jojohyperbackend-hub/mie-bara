@@ -43,7 +43,7 @@ import {
 } from "../lib/rateLimit";
 import type { RedisOutcome } from "../lib/redis";
 import type { OrderStatusReader } from "../lib/supabase";
-import { countOrders, createMigratedDatabase, createPgliteMenuPriceReader, createPgliteOrderStatusReader, createPgliteQueueDatabase } from "./testDatabase";
+import { countOrders, createMigratedDatabase, createPgliteMenuPriceReader, createPgliteOrderStatusReader, createPgliteQueueDatabase, createPgliteStoreStatusReader } from "./testDatabase";
 
 interface FakeRedisEntry {
   readonly value: string;
@@ -365,6 +365,7 @@ describe("POST /api/orders", () => {
     menuPriceSource: createMenuPriceSource(menuCacheStore, createPgliteMenuPriceReader(database), logger),
     queueDatabase,
     statusReader: createPgliteOrderStatusReader(database),
+    storeStatusReader: createPgliteStoreStatusReader(database),
     randomIntBelow: () => rollValue,
     logger,
     sleep: async () => {
@@ -906,6 +907,7 @@ describe("POST /api/orders", () => {
         readBundleStatus: async () => ({ remaining: 10, waitSeconds: 0, menuStock: { "Mie Bara": 50 } }),
       },
       menuPriceSource: createMenuPriceSource(createInMemoryMenuCacheStore(), createPgliteMenuPriceReader(database), logger),
+      storeStatusReader: createPgliteStoreStatusReader(database),
       rateLimiter,
       logger,
     });
@@ -914,7 +916,57 @@ describe("POST /api/orders", () => {
       harga: 28_000,
       harga_menu: { "Paket Bara": 28_000, "Mie Bara": 10_000, "Es Teh": 5_000, "Milk Tea": 7_000 },
       sisa: 10,
+      toko: { buka: true, pesan: "Maaf, event belum dimulai" },
     });
+  });
+
+  it("toko ditutup kasir: checkout ditolak 409 dengan pesan kustom dan tidak ada pesanan atau stok terpakai", async () => {
+    await database.query("select * from public.set_store_status(false, 'Event mulai jam 4 sore ya!', null)");
+    const response = await checkout();
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: { code: string; message: string } }).error).toEqual({
+      code: "toko_tutup",
+      message: "Event mulai jam 4 sore ya!",
+    });
+    expect(await countOrders(database)).toBe(0);
+    const stock = await database.query<{ jumlah: number }>("select jumlah from public.quickorder_stok where kode = 'mie_bara'");
+    expect(stock.rows[0]?.jumlah).toBe(50);
+    await database.query("select * from public.set_store_status(true, null, null)");
+    expect((await checkout()).status).toBe(200);
+    const log = await database.query<{ aksi: string; detail: { pesan: string } }>(
+      "select aksi, detail from public.kasir_log where kategori = 'sistem' order by id",
+    );
+    expect(log.rows.map((row) => [row.aksi, row.detail.pesan])).toEqual([
+      ["toko_ditutup", "Event mulai jam 4 sore ya!"],
+      ["toko_dibuka", "Event mulai jam 4 sore ya!"],
+    ]);
+  });
+
+  it("toko tertutup tetap ditolak database walau pengecekan status di server gagal dibaca", async () => {
+    await database.query("select * from public.set_store_status(false, null, null)");
+    const response = await checkout(
+      {},
+      {
+        storeStatusReader: {
+          readStoreStatus: async () => {
+            throw new Error("database lambat");
+          },
+        },
+      },
+    );
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: { message: string } }).error.message).toBe("Maaf, event belum dimulai");
+    expect(logger.entries.map((entry) => entry.event)).toContain("store_status_read_failed");
+  });
+
+  it("status toko: pesan kosong memakai pesan sebelumnya, pesan terlalu panjang ditolak", async () => {
+    await database.query("select * from public.set_store_status(false, '   ', null)");
+    const status = await database.query<{ buka: boolean; pesan_tutup: string }>("select * from public.get_store_status()");
+    expect(status.rows[0]).toEqual({ buka: false, pesan_tutup: "Maaf, event belum dimulai" });
+    await expect(database.query("select * from public.set_store_status(false, $1, null)", ["x".repeat(121)])).rejects.toThrow(
+      /status_toko_tidak_valid/,
+    );
+    await expect(database.query("select * from public.set_store_status(null, 'a', null)")).rejects.toThrow(/status_toko_tidak_valid/);
   });
 
   it("checkout 503 kalau harga menu belum diatur di database", async () => {

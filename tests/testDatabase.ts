@@ -4,11 +4,12 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import type { NewOrderRecord, OrderStatus, PersistedOrder, QueueDatabase } from "../lib/queue";
 import type { MenuPriceReader } from "../lib/orders";
-import type { OrderStatusReader } from "../lib/supabase";
+import type { OrderStatusReader, StoreStatusReader } from "../lib/supabase";
 import {
   BundleUnavailableError,
   detectBundleRejection,
   detectStockRejection,
+  detectStoreClosed,
   parseBundleWaitSeconds,
   StockUnavailableError,
 } from "../lib/queue";
@@ -76,6 +77,10 @@ export function createPgliteQueueDatabase(database: PGlite): QueueDatabase {
           if (stockRejection !== null) {
             throw new StockUnavailableError(stockRejection);
           }
+          const storeClosed = detectStoreClosed(message, detail);
+          if (storeClosed !== null) {
+            throw storeClosed;
+          }
           throw error;
         });
       const row = result.rows[0];
@@ -131,6 +136,19 @@ export function createPgliteMenuPriceReader(database: PGlite): MenuPriceReader {
         "select nama_menu, harga from public.quickorder_menu_harga",
       );
       return new Map(result.rows.map((row) => [row.nama_menu, row.harga] as const));
+    },
+  };
+}
+
+export function createPgliteStoreStatusReader(database: PGlite): StoreStatusReader {
+  return {
+    readStoreStatus: async () => {
+      const result = await database.query<{ buka: boolean; pesan_tutup: string }>("select * from public.get_store_status()");
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error("status toko kosong");
+      }
+      return { open: row.buka, closedMessage: row.pesan_tutup };
     },
   };
 }

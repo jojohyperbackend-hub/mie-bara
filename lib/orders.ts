@@ -42,6 +42,7 @@ import {
   formatWaitDuration,
   describeStockShortage,
   StockUnavailableError,
+  StoreClosedError,
   ORDER_STATUSES,
   QueueSequenceUnavailableError,
   type OrderStatus,
@@ -62,6 +63,8 @@ import {
   type BundleStatusReader,
   type OrderStatusReader,
   type OrderStatusSnapshot,
+  type StoreStatus,
+  type StoreStatusReader,
 } from "./supabase";
 
 export const QR_IMAGE_URL = "/qr-dana.png";
@@ -339,6 +342,7 @@ export interface CheckoutDependencies {
   readonly menuPriceSource: MenuPriceSource;
   readonly queueDatabase: QueueDatabase;
   readonly statusReader: OrderStatusReader;
+  readonly storeStatusReader: StoreStatusReader;
   readonly randomIntBelow: RandomIntBelow;
   readonly logger: Logger;
   readonly sleep: (durationMs: number) => Promise<void>;
@@ -447,6 +451,19 @@ export function buildPendingOrderCookie(orderId: string): string {
   ].join("; ");
 }
 
+async function assertStoreOpen(dependencies: CheckoutDependencies, requestId: string): Promise<void> {
+  let storeStatus: StoreStatus;
+  try {
+    storeStatus = await dependencies.storeStatusReader.readStoreStatus();
+  } catch (error) {
+    dependencies.logger.warning("store_status_read_failed", { request_id: requestId, reason: describeError(error) });
+    return;
+  }
+  if (!storeStatus.open) {
+    throw new StoreClosedError(storeStatus.closedMessage);
+  }
+}
+
 async function assertNoPendingOrder(pendingOrderId: string | null, dependencies: CheckoutDependencies): Promise<void> {
   if (pendingOrderId === null) {
     return;
@@ -468,6 +485,7 @@ async function placeOrder(
   requestId: string,
   pendingOrderId: string | null,
 ): Promise<CheckoutResult> {
+  await assertStoreOpen(dependencies, requestId);
   await assertNoPendingOrder(pendingOrderId, dependencies);
   const unitPrices = await dependencies.menuPriceSource.loadUnitPrices();
   const subtotals = computeOrderSubtotals(checkout.lineItems, unitPrices);
@@ -622,6 +640,10 @@ export async function handleCreateOrder(
     if (error instanceof StockUnavailableError) {
       logger.info("checkout_blocked_stock", { request_id: requestId, codes: error.codes.join(",") });
       return errorResponse(requestId, 409, "stok_habis", describeStockShortage(error.codes), { headers: rateLimitHeaders });
+    }
+    if (error instanceof StoreClosedError) {
+      logger.info("checkout_blocked_store_closed", { request_id: requestId });
+      return errorResponse(requestId, 409, "toko_tutup", error.closedMessage, { headers: rateLimitHeaders });
     }
     if (error instanceof PendingOrderError) {
       logger.info("checkout_blocked_pending_order", { request_id: requestId, queue_code: error.queueCode });
@@ -792,6 +814,7 @@ export async function handleGetMyOrderStatus(
 
 export interface BundleStatusDependencies {
   readonly bundleStatusReader: BundleStatusReader;
+  readonly storeStatusReader: StoreStatusReader;
   readonly menuPriceSource: MenuPriceSource;
   readonly rateLimiter: RateLimiter;
   readonly logger: Logger;
@@ -814,9 +837,10 @@ export async function handleGetBundleStatus(
   }
   try {
     const usernameValidation = validateUsername(new URL(request.url).searchParams.get("username") ?? "");
-    const [status, unitPrices] = await Promise.all([
+    const [status, unitPrices, storeStatus] = await Promise.all([
       dependencies.bundleStatusReader.readBundleStatus(usernameValidation.valid ? usernameValidation.username : null),
       dependencies.menuPriceSource.loadUnitPrices(),
+      dependencies.storeStatusReader.readStoreStatus(),
     ]);
     const pricesByName = unitPricesToNameMap(unitPrices);
     return jsonResponse(
@@ -826,6 +850,7 @@ export async function handleGetBundleStatus(
         jeda_detik: BUNDLE_COOLDOWN_SECONDS,
         harga: pricesByName["Paket Bara"] ?? null,
         harga_menu: pricesByName,
+        toko: { buka: storeStatus.open, pesan: storeStatus.closedMessage },
         stok_menu: status.menuStock,
       },
       { status: 200, requestId, headers: buildRateLimitHeaders(rateLimit.headerDecision) },

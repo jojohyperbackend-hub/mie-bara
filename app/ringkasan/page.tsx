@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { StoreClosedNotice } from "../../components/StoreClosedNotice";
 import { fetchMenuStatus, MENU_STATUS_TIMEOUT_MS } from "../../lib/menuStatus";
 import { CheckoutProgress } from "../../components/CheckoutProgress";
 import { NoodleDivider, NoodleLoader } from "../../components/Noodle";
@@ -34,7 +35,7 @@ type SubmissionState =
 
 function describeFailure(status: number, payload: unknown): string {
   const apiError = parseApiError(payload);
-  if (status === 409 && (apiError?.code === "paket_habis" || apiError?.code === "paket_sudah_dibeli" || apiError?.code === "stok_habis")) {
+  if (status === 409 && (apiError?.code === "paket_habis" || apiError?.code === "paket_sudah_dibeli" || apiError?.code === "stok_habis" || apiError?.code === "toko_tutup")) {
     return apiError.message;
   }
   if (status === 409 && apiError?.code === "pending_order") {
@@ -86,6 +87,10 @@ export default function SummaryPage() {
     [],
   );
 
+  const [storeStatus, setStoreStatus] = useState<{ readonly open: boolean; readonly closedMessage: string }>({
+    open: true,
+    closedMessage: "",
+  });
   const draftUsername = draft.username;
   useEffect(() => {
     if (draftUsername === "") {
@@ -99,6 +104,7 @@ export default function SummaryPage() {
       .then((snapshot) => {
         if (snapshot !== null) {
           orderDraftActions.setMenuPrices(snapshot.menuPrices);
+          setStoreStatus({ open: snapshot.storeOpen, closedMessage: snapshot.storeClosedMessage });
         }
       })
       .catch(() => undefined)
@@ -188,6 +194,8 @@ export default function SummaryPage() {
         </p>
       </div>
 
+      {storeStatus.open ? null : <StoreClosedNotice message={storeStatus.closedMessage} />}
+
       <section aria-labelledby="daftar-pesanan-judul" className="flex flex-col gap-4">
         <h2 id="daftar-pesanan-judul" className="sr-only">
           Daftar pesanan
@@ -267,7 +275,7 @@ export default function SummaryPage() {
           onClick={() => {
             void submitOrder();
           }}
-          disabled={isSubmitting || subtotal === null}
+          disabled={isSubmitting || subtotal === null || !storeStatus.open}
           aria-describedby={submission.kind === "failed" ? SUMMARY_ERROR_ID : undefined}
           className="tekan-fisik tombol-bara-menyala flex h-12 w-full cursor-pointer items-center justify-center gap-3 rounded-tombol bg-bara px-6 text-base font-semibold text-asap hover:bg-bara-gelap disabled:cursor-not-allowed disabled:bg-nonaktif disabled:text-arang"
         >
