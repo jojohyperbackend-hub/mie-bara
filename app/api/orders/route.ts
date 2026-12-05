@@ -1,3 +1,4 @@
+import { createCheckoutProofVerifier, createRedisProofNonceStore, readProofSecret } from "../../../lib/checkoutProof";
 import { cryptoRandomIntBelow } from "../../../lib/discount";
 import { getAllowedOriginPolicy } from "../../../lib/env";
 import { errorResponse, resolveRequestId } from "../../../lib/http";
@@ -19,6 +20,12 @@ export async function POST(request: Request): Promise<Response> {
       allowedOriginPolicy: getAllowedOriginPolicy(),
       rateLimiter: createRedisRateLimiter(logger),
       idempotencyStore: createRedisIdempotencyStore(logger),
+      checkoutProof: createCheckoutProofVerifier({
+        secret: readProofSecret(),
+        nonceStore: createRedisProofNonceStore(logger),
+        nowEpochSeconds: () => Math.floor(Date.now() / 1000),
+        logger,
+      }),
       menuPriceSource: createMenuPriceSource(createRedisMenuCacheStore(logger), createSupabaseMenuPriceReader(), logger),
       queueDatabase: createSupabaseQueueDatabase(),
       statusReader: createSupabaseOrderStatusReader(),

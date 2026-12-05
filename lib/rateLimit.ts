@@ -31,6 +31,12 @@ export const CHECKOUT_RATE_LIMIT_GLOBAL: RateLimitPolicy = Object.freeze({
   windowMs: 60_000,
 });
 
+export const CHALLENGE_RATE_LIMIT_PER_IP: RateLimitPolicy = Object.freeze({
+  name: "checkout_challenge_ip",
+  maxRequests: 30,
+  windowMs: 60_000,
+});
+
 export const ORDER_STATUS_RATE_LIMIT_PER_IP: RateLimitPolicy = Object.freeze({
   name: "order_status_ip",
   maxRequests: 120,

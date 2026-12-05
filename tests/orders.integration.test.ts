@@ -44,6 +44,9 @@ import {
 import type { RedisOutcome } from "../lib/redis";
 import type { OrderStatusReader } from "../lib/supabase";
 import { countOrders, createMigratedDatabase, createPgliteMenuPriceReader, createPgliteOrderStatusReader, createPgliteQueueDatabase, createPgliteStoreStatusReader } from "./testDatabase";
+import { createCheckoutProofVerifier, deriveProofSecret, issueChallenge, type ProofNonceStore, type ProofRejection } from "../lib/checkoutProof";
+import { CHECKOUT_PROOF_HEADER, formatProofHeader } from "../lib/proofFormat";
+import { findProofCounter } from "../lib/proofSolver";
 
 interface FakeRedisEntry {
   readonly value: string;
@@ -311,6 +314,7 @@ interface CheckoutRequestOptions {
   readonly origin?: string | null;
   readonly contentType?: string;
   readonly cookie?: string;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 const VALID_BODY = {
@@ -335,11 +339,28 @@ function buildCheckoutRequest(options: CheckoutRequestOptions = {}): Request {
   if (options.cookie !== undefined) {
     headers.set("Cookie", options.cookie);
   }
+  Object.entries(options.headers ?? {}).forEach(([headerName, headerValue]) => {
+    headers.set(headerName, headerValue);
+  });
   return new Request(`${ALLOWED_ORIGIN}/api/orders`, {
     method: "POST",
     headers,
     body: options.rawBody ?? JSON.stringify(options.body ?? VALID_BODY),
   });
+}
+
+function createInMemoryProofNonceStore(): ProofNonceStore {
+  const owners = new Map<string, string>();
+  return {
+    claim: async (nonce, owner) => {
+      const existingOwner = owners.get(nonce);
+      if (existingOwner === undefined) {
+        owners.set(nonce, owner);
+        return { available: true, value: "baru" };
+      }
+      return { available: true, value: existingOwner === owner ? "sama" : "lain" };
+    },
+  };
 }
 
 function delay(durationMs: number): Promise<void> {
@@ -362,6 +383,7 @@ describe("POST /api/orders", () => {
     allowedOriginPolicy: parseAllowedOriginPolicy(ALLOWED_ORIGIN),
     rateLimiter,
     idempotencyStore,
+    checkoutProof: { verify: async () => ({ ok: true }) },
     menuPriceSource: createMenuPriceSource(menuCacheStore, createPgliteMenuPriceReader(database), logger),
     queueDatabase,
     statusReader: createPgliteOrderStatusReader(database),
@@ -780,6 +802,38 @@ describe("POST /api/orders", () => {
   it("menolak metode bayar selain dana atau tunai", async () => {
     expect((await checkout({ body: { ...VALID_BODY, payment_method: "kartu" } })).status).toBe(400);
     expect((await checkout({ body: { username: "X", menu_items: VALID_BODY.menu_items } })).status).toBe(400);
+  });
+
+  it("checkout ditolak kalau bukti anti-spam tidak valid, kedaluwarsa, atau sudah dipakai, dan tidak ada pesanan dibuat", async () => {
+    const rejections: ProofRejection[] = ["bukti_tidak_valid", "bukti_kedaluwarsa", "bukti_terpakai"];
+    for (const reason of rejections) {
+      const response = await checkout({}, { checkoutProof: { verify: async () => ({ ok: false, reason }) } });
+      expect(response.status).toBe(reason === "bukti_terpakai" ? 409 : 400);
+      expect(((await response.json()) as { error: { code: string } }).error.code).toBe(reason);
+    }
+    expect(await countOrders(database)).toBe(0);
+    expect(logger.entries.map((entry) => entry.event)).toContain("checkout_proof_rejected");
+  });
+
+  it("checkout memakai bukti asli dari endpoint tantangan sampai pesanan masuk", async () => {
+    const secret = deriveProofSecret("kunci-service-role-uji");
+    const nonceStore = createInMemoryProofNonceStore();
+    const verifier = createCheckoutProofVerifier({
+      secret,
+      nonceStore,
+      nowEpochSeconds: () => Math.floor(clock.now() / 1000),
+      minimumDifficultyBits: 8,
+      logger,
+    });
+    const issued = issueChallenge(secret, Math.floor(clock.now() / 1000), 8);
+    const counter = findProofCounter(issued.challenge, issued.difficultyBits, 0, 1_000_000);
+    expect(counter).not.toBeNull();
+    const response = await checkout(
+      { headers: { [CHECKOUT_PROOF_HEADER]: formatProofHeader(issued.challenge, issued.signature, counter ?? 0) } },
+      { checkoutProof: verifier },
+    );
+    expect(response.status).toBe(200);
+    expect(await countOrders(database)).toBe(1);
   });
 
   it("menolak origin di luar whitelist dengan 403", async () => {

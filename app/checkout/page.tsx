@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { BackButton } from "../../components/BackButton";
 import { CheckoutProgress } from "../../components/CheckoutProgress";
 import { NoodleDivider, NoodleLoader } from "../../components/Noodle";
 import { QRDisplay } from "../../components/QRDisplay";
@@ -175,7 +176,10 @@ export default function CheckoutResultPage() {
 
   return (
     <main className="langkah-masuk mx-auto flex w-full max-w-alur flex-1 flex-col gap-8 pb-12 pt-4">
-      <CheckoutProgress currentStep="Bayar" />
+      <div className="flex flex-col gap-4">
+        <BackButton href="/" ariaLabel="Kembali ke area event, pesananmu tetap tersimpan" />
+        <CheckoutProgress currentStep="Bayar" />
+      </div>
 
       <RaritySpinAnimation
         rarity={lastCheckout.rarity}

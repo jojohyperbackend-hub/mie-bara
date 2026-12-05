@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { BackButton } from "../../components/BackButton";
 import { CheckoutProgress } from "../../components/CheckoutProgress";
 import { MenuCard, type BundleAvailability } from "../../components/MenuCard";
 import { NoodleDivider, NoodleLoader } from "../../components/Noodle";
@@ -132,7 +133,8 @@ export default function MenuPage() {
   return (
     <main className="langkah-masuk flex flex-1 flex-col gap-8 pb-8 pt-4">
       <div className="mx-auto flex w-full max-w-alur flex-col gap-8 lg:max-w-kasir">
-        <div className="w-full max-w-alur">
+        <div className="flex w-full max-w-alur flex-col gap-4">
+          <BackButton href="/" ariaLabel="Kembali ke area event" />
           <CheckoutProgress currentStep="Menu" />
         </div>
         <div className="flex flex-col gap-3">

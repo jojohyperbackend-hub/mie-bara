@@ -18,6 +18,7 @@ import {
   zodIssuesToFieldErrors,
   type FieldErrors,
 } from "./http";
+import type { CheckoutProofVerifier, ProofRejection } from "./checkoutProof";
 import { executeIdempotently, isValidIdempotencyKey, type IdempotencyStore } from "./idempotency";
 import { describeError, type Logger } from "./logger";
 import {
@@ -36,6 +37,7 @@ import {
   type OrderLineItem,
   type PaymentMethod,
 } from "./menu";
+import { CHECKOUT_PROOF_HEADER } from "./proofFormat";
 import {
   BUNDLE_COOLDOWN_SECONDS,
   BundleUnavailableError,
@@ -335,10 +337,17 @@ export function createRedisMenuCacheStore(logger: Logger): MenuCacheStore {
   };
 }
 
+const PROOF_REJECTION_MESSAGES: Readonly<Record<ProofRejection, string>> = {
+  bukti_tidak_valid: "Pesanan belum bisa dikirim dari perangkat ini. Muat ulang halaman lalu coba lagi.",
+  bukti_kedaluwarsa: "Halaman sudah terbuka terlalu lama. Tekan pesan sekali lagi.",
+  bukti_terpakai: "Permintaan ini sudah pernah dipakai. Tekan pesan sekali lagi.",
+};
+
 export interface CheckoutDependencies {
   readonly allowedOriginPolicy: AllowedOriginPolicy;
   readonly rateLimiter: RateLimiter;
   readonly idempotencyStore: IdempotencyStore;
+  readonly checkoutProof: CheckoutProofVerifier;
   readonly menuPriceSource: MenuPriceSource;
   readonly queueDatabase: QueueDatabase;
   readonly statusReader: OrderStatusReader;
@@ -597,6 +606,18 @@ export async function handleCreateOrder(
     );
   }
   const rateLimitHeaders = buildRateLimitHeaders(rateLimit.headerDecision);
+
+  const proofVerification = await dependencies.checkoutProof.verify(request.headers.get(CHECKOUT_PROOF_HEADER), idempotencyKey);
+  if (!proofVerification.ok) {
+    logger.security("checkout_proof_rejected", { request_id: requestId, ip: clientIp, reason: proofVerification.reason });
+    return errorResponse(
+      requestId,
+      proofVerification.reason === "bukti_terpakai" ? 409 : 400,
+      proofVerification.reason,
+      PROOF_REJECTION_MESSAGES[proofVerification.reason],
+      { headers: rateLimitHeaders },
+    );
+  }
 
   try {
     const execution = await executeIdempotently<CheckoutResult>({

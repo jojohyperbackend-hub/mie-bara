@@ -2,7 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { BackButton } from "../../components/BackButton";
 import { StoreClosedNotice } from "../../components/StoreClosedNotice";
+import { CHECKOUT_PROOF_HEADER } from "../../lib/proofFormat";
+import { isProofFresh, prepareCheckoutProof, type SolvedProof } from "../../lib/proofSolver";
 import { fetchMenuStatus, MENU_STATUS_TIMEOUT_MS } from "../../lib/menuStatus";
 import { CheckoutProgress } from "../../components/CheckoutProgress";
 import { NoodleDivider, NoodleLoader } from "../../components/Noodle";
@@ -53,6 +56,11 @@ function describeFailure(status: number, payload: unknown): string {
   return "Sistem sedang sibuk. Tekan lagi sebentar lagi, pesananmu tidak akan dobel.";
 }
 
+function isProofRejection(status: number, payload: unknown): boolean {
+  const code = parseApiError(payload)?.code;
+  return (status === 400 || status === 409) && (code === "bukti_tidak_valid" || code === "bukti_kedaluwarsa" || code === "bukti_terpakai");
+}
+
 async function readJsonSafely(response: Response): Promise<unknown> {
   try {
     return (await response.json()) as unknown;
@@ -79,6 +87,40 @@ export default function SummaryPage() {
     }
     router.replace(hasCompletedCheckout ? "/checkout" : draft.username === "" ? "/" : "/menu");
   }, [isDraftUsable, isSubmitting, hasCompletedCheckout, draft.username, router]);
+
+  const proofControllerRef = useRef<AbortController | null>(null);
+  const proofPromiseRef = useRef<Promise<SolvedProof | null> | null>(null);
+
+  const startProof = (): Promise<SolvedProof | null> => {
+    proofControllerRef.current?.abort();
+    const proofController = new AbortController();
+    proofControllerRef.current = proofController;
+    const proofPromise = prepareCheckoutProof(proofController.signal).catch(() => null);
+    proofPromiseRef.current = proofPromise;
+    return proofPromise;
+  };
+
+  const obtainProof = async (): Promise<SolvedProof | null> => {
+    const pendingProof = await (proofPromiseRef.current ?? startProof());
+    proofPromiseRef.current = null;
+    if (pendingProof !== null && isProofFresh(pendingProof, Math.floor(Date.now() / 1000))) {
+      return pendingProof;
+    }
+    const freshProof = await startProof();
+    proofPromiseRef.current = null;
+    return freshProof;
+  };
+
+  useEffect(() => {
+    if (!isDraftUsable) {
+      return;
+    }
+    startProof();
+    return () => {
+      proofControllerRef.current?.abort();
+      proofPromiseRef.current = null;
+    };
+  }, [isDraftUsable]);
 
   useEffect(
     () => () => {
@@ -130,14 +172,37 @@ export default function SummaryPage() {
     setSubmission({ kind: "submitting" });
 
     try {
-      const response = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-        body: JSON.stringify({ username: draft.username, menu_items: lineItems, payment_method: draft.paymentMethod }),
-        cache: "no-store",
-        signal: requestController.signal,
-      });
-      const payload = await readJsonSafely(response);
+      const sendOrder = async (): Promise<Response | null> => {
+        const proof = await obtainProof();
+        if (proof === null) {
+          return null;
+        }
+        return fetch("/api/orders", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": idempotencyKey,
+            [CHECKOUT_PROOF_HEADER]: proof.header,
+          },
+          body: JSON.stringify({ username: draft.username, menu_items: lineItems, payment_method: draft.paymentMethod }),
+          cache: "no-store",
+          signal: requestController.signal,
+        });
+      };
+      let response = await sendOrder();
+      let payload = response === null ? null : await readJsonSafely(response);
+      if (response !== null && isProofRejection(response.status, payload)) {
+        response = await sendOrder();
+        payload = response === null ? null : await readJsonSafely(response);
+      }
+      startProof();
+      if (response === null) {
+        setSubmission({
+          kind: "failed",
+          message: "Pesanan belum bisa disiapkan. Cek koneksi internet lalu tekan lagi, pesananmu tidak akan dobel.",
+        });
+        return;
+      }
       const checkoutFields = response.ok ? parseCheckoutResponse(payload) : null;
       if (checkoutFields === null) {
         setSubmission({ kind: "failed", message: describeFailure(response.status, payload) });
@@ -171,19 +236,7 @@ export default function SummaryPage() {
   return (
     <main className="langkah-masuk mx-auto flex w-full max-w-alur flex-1 flex-col gap-8 pb-8 pt-4">
       <div className="flex flex-col gap-4">
-        <button
-          type="button"
-          onClick={() => {
-            router.push("/menu");
-          }}
-          disabled={isSubmitting}
-          className="tekan-fisik -ml-2 flex h-11 w-fit cursor-pointer items-center gap-2 rounded-tombol px-2 text-sm font-semibold text-arang hover:text-bara disabled:cursor-not-allowed disabled:text-abu"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-            <path d="M10 3 5 8l5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Kembali
-        </button>
+        <BackButton href="/menu" ariaLabel="Kembali ke menu" disabled={isSubmitting} />
         <CheckoutProgress currentStep="Ringkasan" />
       </div>
 
